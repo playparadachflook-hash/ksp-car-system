@@ -31,6 +31,10 @@ if (pool.pool) { pool.pool.on('connection', (conn) => conn.query('SET NAMES utf8
     if (!drvPassCols.length) {
       await pool.query("ALTER TABLE equip ADD COLUMN password VARCHAR(255) NULL DEFAULT ''");
     }
+    const [userActiveCols] = await pool.query("SHOW COLUMNS FROM personaldata LIKE 'is_active'");
+    if (!userActiveCols.length) {
+      await pool.query('ALTER TABLE personaldata ADD COLUMN is_active TINYINT(1) NOT NULL DEFAULT 1');
+    }
   } catch (err) {
     console.warn('ensureColumns (carsystem):', err.message);
   }
