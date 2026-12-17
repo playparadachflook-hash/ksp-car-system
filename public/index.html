@@ -93,6 +93,12 @@
 
         <div class="filters no-print">
           <input type="text" id="filterQ" placeholder="ค้นหา: เรื่องไปราชการ, สถานที่, ผู้ขอใช้รถ, เลขที่..." />
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <label for="filterStartDate" style="font-size:12px;color:#475569;font-weight:600;white-space:nowrap;">ตั้งแต่วันที่</label>
+            <input type="date" id="filterStartDate" style="flex:0 0 auto;min-width:145px;width:auto;" onchange="applyFilters()" />
+            <label for="filterEndDate" style="font-size:12px;color:#475569;font-weight:600;white-space:nowrap;">ถึง</label>
+            <input type="date" id="filterEndDate" style="flex:0 0 auto;min-width:145px;width:auto;" onchange="applyFilters()" />
+          </div>
           <select id="filterYear"></select>
           <select id="filterMonth">
             <option value="0">-- ทุกเดือน --</option>
@@ -295,10 +301,14 @@
             <select id="repMode" onchange="toggleReportMode()">
               <option value="all">ทั้งหมด</option>
               <option value="date">ตามวันที่</option>
+              <option value="range">ตามช่วงวันที่ (ตั้งแต่ - ถึง)</option>
               <option value="month">ตามเดือน / ปี พ.ศ.</option>
               <option value="fiscal">ตามปีงบประมาณ (ต.ค.-ก.ย.)</option>
             </select>
             <input type="date" id="repDate" class="hidden" style="height:38px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;" />
+            <input type="date" id="repStartDate" class="hidden" style="height:38px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;" onchange="loadReports()" />
+            <span id="repRangeSep" class="hidden" style="font-size:13px;color:#475569;font-weight:600;">ถึง</span>
+            <input type="date" id="repEndDate" class="hidden" style="height:38px;padding:0 10px;border:1px solid #cbd5e1;border-radius:8px;" onchange="loadReports()" />
             <select id="repMonth" class="hidden">
               <option value="0">-- ทุกเดือน --</option>
               <option value="1">มกราคม</option><option value="2">กุมภาพันธ์</option><option value="3">มีนาคม</option>

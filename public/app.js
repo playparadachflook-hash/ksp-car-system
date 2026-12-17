@@ -145,7 +145,12 @@ function populateYearDropdowns() {
   const fyEl = document.getElementById('repFiscalYear');
   if (fyEl) fyEl.innerHTML = fyHtml;
   const rdEl = document.getElementById('repDate');
-  if (rdEl) rdEl.value = new Date().toISOString().slice(0, 10);
+  const todayIso = new Date().toISOString().slice(0, 10);
+  if (rdEl) rdEl.value = todayIso;
+  const rsdEl = document.getElementById('repStartDate');
+  const redEl = document.getElementById('repEndDate');
+  if (rsdEl && !rsdEl.value) rsdEl.value = `${todayIso.slice(0, 8)}01`;
+  if (redEl && !redEl.value) redEl.value = todayIso;
 }
 
 // ==================== TABS ====================
@@ -201,12 +206,29 @@ function setViewMode(mode) {
   else loadBookings(1);
 }
 
+function getBookingDateFilter() {
+  let startDate = document.getElementById('filterStartDate')?.value || '';
+  let endDate = document.getElementById('filterEndDate')?.value || '';
+  if (startDate && endDate && startDate > endDate) {
+    [startDate, endDate] = [endDate, startDate];
+  }
+  return { startDate, endDate };
+}
+
 function applyFilters() {
+  const { startDate, endDate } = getBookingDateFilter();
   const fy = document.getElementById('filterYear').value;
   const fm = Number(document.getElementById('filterMonth').value || 0);
   if (state.viewMode === 'calendar') {
-    if (fy) state.calYear = Number(fy);
-    if (fm > 0) state.calMonth = fm;
+    const anchorDate = startDate || endDate;
+    if (anchorDate) {
+      const [ay, am] = anchorDate.split('-').map(Number);
+      if (ay) state.calYear = ay;
+      if (am) state.calMonth = am;
+    } else {
+      if (fy) state.calYear = Number(fy);
+      if (fm > 0) state.calMonth = fm;
+    }
     loadCalendar();
   } else {
     loadBookings(1);
@@ -239,11 +261,14 @@ async function loadCalendar() {
   document.getElementById('filterYear').value = String(y);
   document.getElementById('filterMonth').value = String(m);
 
+  const { startDate, endDate } = getBookingDateFilter();
   const params = new URLSearchParams({
     page: 1,
     limit: 500,
     year: y,
     month: m,
+    start_date: startDate,
+    end_date: endDate,
     q: document.getElementById('filterQ').value,
     status: document.getElementById('filterStatus').value,
     room_id: document.getElementById('filterVehicle').value,
@@ -320,19 +345,26 @@ async function loadCalendar() {
 }
 
 function openDayInTable(isoDate) {
+  const startEl = document.getElementById('filterStartDate');
+  const endEl = document.getElementById('filterEndDate');
+  if (startEl) startEl.value = isoDate;
+  if (endEl) endEl.value = isoDate;
   setViewMode('table');
-  loadBookings(1, isoDate);
 }
 
 async function loadBookings(page = 1, exactDate = '') {
   state.page = page;
+  const { startDate, endDate } = exactDate ? { startDate: '', endDate: '' } : getBookingDateFilter();
+  const hasRange = Boolean(exactDate || startDate || endDate);
   const params = new URLSearchParams({
     page,
     limit: 30,
     date: exactDate,
+    start_date: startDate,
+    end_date: endDate,
     q: document.getElementById('filterQ').value,
-    year: exactDate ? '' : document.getElementById('filterYear').value,
-    month: exactDate ? '0' : document.getElementById('filterMonth').value,
+    year: hasRange ? '' : document.getElementById('filterYear').value,
+    month: hasRange ? '0' : document.getElementById('filterMonth').value,
     status: document.getElementById('filterStatus').value,
     room_id: document.getElementById('filterVehicle').value,
     mine: state.mineOnly ? '1' : '0',
@@ -387,6 +419,10 @@ function resetFilters() {
   document.getElementById('filterQ').value = '';
   document.getElementById('filterStatus').value = '';
   document.getElementById('filterVehicle').value = '';
+  const startEl = document.getElementById('filterStartDate');
+  const endEl = document.getElementById('filterEndDate');
+  if (startEl) startEl.value = '';
+  if (endEl) endEl.value = '';
   if (state.viewMode === 'calendar') {
     goCalToday();
   } else {
@@ -479,10 +515,14 @@ function viewBooking(id) {
 }
 
 function printBoard() {
+  const { startDate, endDate } = getBookingDateFilter();
+  const hasRange = Boolean(startDate || endDate);
   const params = new URLSearchParams({
     q: document.getElementById('filterQ').value,
-    year: document.getElementById('filterYear').value,
-    month: document.getElementById('filterMonth').value,
+    start_date: startDate,
+    end_date: endDate,
+    year: hasRange ? '' : document.getElementById('filterYear').value,
+    month: hasRange ? '0' : document.getElementById('filterMonth').value,
     status: document.getElementById('filterStatus').value,
     room_id: document.getElementById('filterVehicle').value,
   });
@@ -614,6 +654,9 @@ async function deleteBooking(id) {
 function toggleReportMode() {
   const mode = document.getElementById('repMode').value;
   document.getElementById('repDate').classList.toggle('hidden', mode !== 'date');
+  document.getElementById('repStartDate').classList.toggle('hidden', mode !== 'range');
+  document.getElementById('repRangeSep').classList.toggle('hidden', mode !== 'range');
+  document.getElementById('repEndDate').classList.toggle('hidden', mode !== 'range');
   document.getElementById('repMonth').classList.toggle('hidden', mode !== 'month');
   document.getElementById('repYear').classList.toggle('hidden', mode !== 'month');
   document.getElementById('repFiscalYear').classList.toggle('hidden', mode !== 'fiscal');
@@ -625,6 +668,12 @@ function getReportQueryString() {
   if (mode === 'date') {
     const d = document.getElementById('repDate').value;
     if (d) params.set('date', d);
+  } else if (mode === 'range') {
+    let s = document.getElementById('repStartDate').value;
+    let e = document.getElementById('repEndDate').value;
+    if (s && e && s > e) [s, e] = [e, s];
+    if (s) params.set('start_date', s);
+    if (e) params.set('end_date', e);
   } else if (mode === 'month') {
     const y = document.getElementById('repYear').value;
     const m = document.getElementById('repMonth').value;

@@ -222,8 +222,21 @@ app.get('/api/stats', async (req, res) => {
 });
 
 // ==================== BOOKINGS (bookroom) ====================
+function fmtThaiShortDate(iso) {
+  const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return String(iso || '');
+  return `${Number(m[3])}/${Number(m[2])}/${Number(m[1]) + 543}`;
+}
+
+function normalizeDateRange(startDate, endDate) {
+  let s = String(startDate || '').trim();
+  let e = String(endDate || '').trim();
+  if (s && e && s > e) [s, e] = [e, s];
+  return { startDate: s, endDate: e };
+}
+
 function buildBookingWhere(query, user) {
-  const { month, year, status, room_id, unit_id, date, q, mine } = query;
+  const { month, year, status, room_id, unit_id, date, start_date, end_date, q, mine } = query;
   const where = [];
   const params = [];
 
@@ -231,6 +244,15 @@ function buildBookingWhere(query, user) {
     where.push('b.datemeet = ?');
     params.push(date);
   } else {
+    const { startDate, endDate } = normalizeDateRange(start_date, end_date);
+    if (startDate) {
+      where.push('b.datemeet >= ?');
+      params.push(startDate);
+    }
+    if (endDate) {
+      where.push('b.datemeet <= ?');
+      params.push(endDate);
+    }
     if (year) {
       where.push("DATE_FORMAT(b.datemeet, '%Y') = ?");
       params.push(String(year));
@@ -318,8 +340,21 @@ app.get('/api/bookings/board/pdf', requireAdmin, async (req, res) => {
   });
 
   const parts = [];
-  if (req.query.year) parts.push(`ปี พ.ศ. ${Number(req.query.year) + 543}`);
-  if (req.query.month && Number(req.query.month) > 0) parts.push(`เดือน ${req.query.month}`);
+  if (req.query.date) {
+    parts.push(`วันที่ ${fmtThaiShortDate(req.query.date)}`);
+  } else {
+    const { startDate, endDate } = normalizeDateRange(req.query.start_date, req.query.end_date);
+    if (startDate && endDate) {
+      parts.push(startDate === endDate ? `วันที่ ${fmtThaiShortDate(startDate)}` : `ช่วงวันที่ ${fmtThaiShortDate(startDate)} - ${fmtThaiShortDate(endDate)}`);
+    } else if (startDate) {
+      parts.push(`ตั้งแต่วันที่ ${fmtThaiShortDate(startDate)}`);
+    } else if (endDate) {
+      parts.push(`ถึงวันที่ ${fmtThaiShortDate(endDate)}`);
+    } else {
+      if (req.query.year) parts.push(`ปี พ.ศ. ${Number(req.query.year) + 543}`);
+      if (req.query.month && Number(req.query.month) > 0) parts.push(`เดือน ${req.query.month}`);
+    }
+  }
   parts.push(`จำนวน ${items.length} รายการ`);
   generateCarBoardPdf(items, parts.join(' | '), res, req.query.download === '1');
 });
@@ -485,15 +520,32 @@ app.delete('/api/bookings/:id', requireAdmin, async (req, res) => {
 
 // ==================== REPORTS ====================
 function buildReportFilter(query, col = 'b.datemeet') {
-  const { date, year, month, fiscalYear } = query;
+  const { date, start_date, end_date, year, month, fiscalYear } = query;
   const where = [];
   const params = [];
   const desc = [];
+  const { startDate, endDate } = normalizeDateRange(start_date, end_date);
 
   if (date) {
     where.push(`${col} = ?`);
     params.push(date);
-    desc.push(`วันที่ ${date}`);
+    desc.push(`วันที่ ${fmtThaiShortDate(date)}`);
+  } else if (startDate || endDate) {
+    if (startDate) {
+      where.push(`${col} >= ?`);
+      params.push(startDate);
+    }
+    if (endDate) {
+      where.push(`${col} <= ?`);
+      params.push(endDate);
+    }
+    if (startDate && endDate) {
+      desc.push(startDate === endDate ? `วันที่ ${fmtThaiShortDate(startDate)}` : `ช่วงวันที่ ${fmtThaiShortDate(startDate)} ถึง ${fmtThaiShortDate(endDate)}`);
+    } else if (startDate) {
+      desc.push(`ตั้งแต่วันที่ ${fmtThaiShortDate(startDate)}`);
+    } else {
+      desc.push(`ถึงวันที่ ${fmtThaiShortDate(endDate)}`);
+    }
   } else if (fiscalYear) {
     const fy = Number(fiscalYear); // e.g. 2569 -> CE 2026 -> 2025-10-01 to 2026-09-30
     const ce = fy > 2400 ? fy - 543 : fy;
