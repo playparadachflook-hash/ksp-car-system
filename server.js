@@ -47,7 +47,36 @@ function requireAdmin(req, res, next) {
 }
 
 // ==================== AUTH ====================
+function normalizeDriverName(str) {
+  return String(str || '')
+    .replace(/^(นาย|นางสาว|นาง|น\.ส\.|ดร\.|พ\.จ\.อ\.|พญ\.|นพ\.|ทพ\.|ภก\.)\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+async function findMatchingDriver(username, fullName) {
+  const drivers = await db.all(
+    "SELECT row_id, name, tel, COALESCE(is_active, 1) AS is_active, COALESCE(username, '') AS username FROM equip"
+  );
+  const uname = String(username || '').trim().toLowerCase();
+  const normName = normalizeDriverName(fullName);
+  return drivers.find((d) => {
+    const du = String(d.username || '').trim().toLowerCase();
+    if (uname && du && du === uname) return true;
+    const dn = normalizeDriverName(d.name);
+    return Boolean(normName && dn && dn === normName);
+  }) || null;
+}
+
 app.get('/api/auth/me', async (req, res) => {
+  if (req.session.user?.driver_id) {
+    const drv = await db.get('SELECT row_id, COALESCE(is_active, 1) AS is_active FROM equip WHERE row_id = ?', [Number(req.session.user.driver_id)]);
+    if (!drv || Number(drv.is_active) !== 1) {
+      req.session.destroy(() => {});
+      return res.json({ user: null });
+    }
+  }
   res.json({ user: req.session.user || null });
 });
 
@@ -56,21 +85,52 @@ app.post('/api/auth/login', async (req, res) => {
   if (!username || !password) {
     return res.status(400).json({ error: 'กรุณากรอก Username และ Password' });
   }
-  const user = (await db.get('SELECT row_id, title, fname, lname, telephone, unit_id, usertype, puchai FROM personaldata WHERE puchai = ? AND rahuspan = ?', [String(username).trim(), String(password).trim()]));
+  const uname = String(username).trim();
+  const pass = String(password).trim();
+  const user = (await db.get('SELECT row_id, title, fname, lname, telephone, unit_id, usertype, puchai FROM personaldata WHERE puchai = ? AND rahuspan = ?', [uname, pass]));
 
-  if (!user) {
-    return res.status(401).json({ error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' });
+  if (user) {
+    const fullName = `${user.fname || ''} ${user.lname || ''}`.trim() || user.puchai;
+    const matchedDriver = await findMatchingDriver(user.puchai, fullName);
+    if (matchedDriver && Number(matchedDriver.is_active ?? 1) !== 1) {
+      return res.status(403).json({ error: 'บัญชีพนักงานขับรถ (พขร.) นี้ถูกปิดการใช้งาน ไม่สามารถเข้าสู่ระบบได้' });
+    }
+    req.session.user = {
+      row_id: user.row_id,
+      driver_id: matchedDriver ? matchedDriver.row_id : null,
+      username: user.puchai,
+      fullName,
+      unit_id: user.unit_id || 0,
+      telephone: user.telephone || '',
+      usertype: user.usertype || 'user',
+      isDriver: Boolean(matchedDriver),
+      isAdmin: user.usertype === 'adminn',
+    };
+    return res.json({ user: req.session.user });
   }
 
-  const fullName = `${user.fname || ''} ${user.lname || ''}`.trim() || user.puchai;
+  // Fallback: direct driver login on equip table
+  const driver = await db.get(
+    "SELECT row_id, name, tel, COALESCE(is_active, 1) AS is_active, COALESCE(username, '') AS username FROM equip WHERE COALESCE(username, '') != '' AND LOWER(username) = LOWER(?) AND password = ? LIMIT 1",
+    [uname, pass]
+  );
+  if (!driver) {
+    return res.status(401).json({ error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' });
+  }
+  if (Number(driver.is_active ?? 1) !== 1) {
+    return res.status(403).json({ error: 'บัญชีพนักงานขับรถ (พขร.) นี้ถูกปิดการใช้งาน ไม่สามารถเข้าสู่ระบบได้' });
+  }
+
   req.session.user = {
-    row_id: user.row_id,
-    username: user.puchai,
-    fullName,
-    unit_id: user.unit_id || 0,
-    telephone: user.telephone || '',
-    usertype: user.usertype || 'user',
-    isAdmin: user.usertype === 'adminn',
+    row_id: -Number(driver.row_id),
+    driver_id: Number(driver.row_id),
+    username: driver.username,
+    fullName: driver.name,
+    unit_id: 0,
+    telephone: driver.tel || '',
+    usertype: 'driver',
+    isDriver: true,
+    isAdmin: false,
   };
   res.json({ user: req.session.user });
 });
@@ -92,6 +152,16 @@ registerMophProviderRoutes(app, {
     if (!user && firstTh && lastTh) {
       user = (await db.get(`SELECT ${cols} FROM personaldata WHERE fname LIKE ? AND lname LIKE ? LIMIT 1`, [`%${firstTh}%`, `%${lastTh}%`]));
     }
+    const candidateName = user
+      ? `${user.fname || ''} ${user.lname || ''}`.trim()
+      : `${firstTh} ${lastTh}`.trim() || String(opdUser.name || '');
+    const matchedDriver = await findMatchingDriver(loginname || user?.puchai, candidateName);
+    if (matchedDriver && Number(matchedDriver.is_active ?? 1) !== 1) {
+      return {
+        __blocked: true,
+        message: 'บัญชีพนักงานขับรถ (พขร.) นี้ถูกปิดการใช้งาน ไม่สามารถเข้าสู่ระบบได้',
+      };
+    }
     if (!user) {
       const f = firstTh || String(opdUser.name || loginname).split(/\s+/)[0] || loginname;
       const l = lastTh || String(opdUser.name || '').split(/\s+/).slice(1).join(' ');
@@ -101,11 +171,13 @@ registerMophProviderRoutes(app, {
     const fullName = `${user.fname || ''} ${user.lname || ''}`.trim() || user.puchai;
     return {
       row_id: user.row_id,
+      driver_id: matchedDriver ? matchedDriver.row_id : null,
       username: user.puchai,
       fullName,
       unit_id: user.unit_id || 0,
       telephone: user.telephone || '',
       usertype: user.usertype || 'user',
+      isDriver: Boolean(matchedDriver),
       isAdmin: user.usertype === 'adminn',
     };
   },
@@ -616,21 +688,61 @@ app.delete('/api/vehicles/:id', requireAdmin, async (req, res) => {
 
 // ==================== DRIVERS (equip) ====================
 app.get('/api/drivers', async (req, res) => {
-  res.json((await db.all('SELECT * FROM equip ORDER BY row_id ASC')));
+  res.json(
+    await db.all(
+      `SELECT row_id, name, tel, COALESCE(is_active, 1) AS is_active,
+              COALESCE(username, '') AS username,
+              CASE WHEN password IS NOT NULL AND password != '' THEN 1 ELSE 0 END AS has_password,
+              d_update
+       FROM equip ORDER BY row_id ASC`
+    )
+  );
 });
 
 app.post('/api/drivers', requireAdmin, async (req, res) => {
-  const { name, tel } = req.body;
+  const { name, tel, username, password, is_active } = req.body;
   if (!name || !name.trim()) return res.status(400).json({ error: 'กรุณาระบุชื่อพนักงานขับรถ' });
-  const info = (await db.run('INSERT INTO equip (name, tel, d_update) VALUES (?, ?, ?)', [name.trim(), tel || '', nowSql()]));
+  const uname = String(username || '').trim();
+  const pass = String(password || '').trim();
+  const activeVal = is_active === 0 || is_active === '0' || is_active === false ? 0 : 1;
+  if (uname) {
+    const dup = await db.get('SELECT row_id FROM equip WHERE LOWER(username) = LOWER(?) LIMIT 1', [uname]);
+    if (dup) return res.status(400).json({ error: 'Username พขร. นี้ถูกใช้งานแล้ว' });
+  }
+  const info = await db.run(
+    'INSERT INTO equip (name, tel, username, password, is_active, d_update) VALUES (?, ?, ?, ?, ?, ?)',
+    [name.trim(), tel || '', uname, pass, activeVal, nowSql()]
+  );
   res.status(201).json({ row_id: info.lastInsertRowid });
 });
 
 app.put('/api/drivers/:id', requireAdmin, async (req, res) => {
-  const { name, tel } = req.body;
+  const id = Number(req.params.id);
+  const existing = await db.get('SELECT * FROM equip WHERE row_id = ? LIMIT 1', [id]);
+  if (!existing) return res.status(404).json({ error: 'ไม่พบข้อมูล พขร.' });
+  const { name, tel, username, password, is_active } = req.body;
   if (!name || !name.trim()) return res.status(400).json({ error: 'กรุณาระบุชื่อพนักงานขับรถ' });
-  (await db.run('UPDATE equip SET name = ?, tel = ?, d_update = ? WHERE row_id = ?', [name.trim(), tel || '', nowSql(), Number(req.params.id)]));
+  const uname = username !== undefined ? String(username || '').trim() : String(existing.username || '').trim();
+  const pass = password && String(password).trim() ? String(password).trim() : (existing.password || '');
+  const activeVal = is_active === undefined ? Number(existing.is_active ?? 1) : (is_active === 0 || is_active === '0' || is_active === false ? 0 : 1);
+  if (uname) {
+    const dup = await db.get('SELECT row_id FROM equip WHERE LOWER(username) = LOWER(?) AND row_id != ? LIMIT 1', [uname, id]);
+    if (dup) return res.status(400).json({ error: 'Username พขร. นี้ถูกใช้งานแล้ว' });
+  }
+  await db.run(
+    'UPDATE equip SET name = ?, tel = ?, username = ?, password = ?, is_active = ?, d_update = ? WHERE row_id = ?',
+    [name.trim(), tel || '', uname, pass, activeVal, nowSql(), id]
+  );
   res.json({ ok: true });
+});
+
+app.patch('/api/drivers/:id/status', requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  const existing = await db.get('SELECT row_id FROM equip WHERE row_id = ? LIMIT 1', [id]);
+  if (!existing) return res.status(404).json({ error: 'ไม่พบข้อมูล พขร.' });
+  const activeVal = req.body?.is_active === 0 || req.body?.is_active === '0' || req.body?.is_active === false ? 0 : 1;
+  await db.run('UPDATE equip SET is_active = ?, d_update = ? WHERE row_id = ?', [activeVal, nowSql(), id]);
+  res.json({ ok: true, is_active: activeVal });
 });
 
 app.delete('/api/drivers/:id', requireAdmin, async (req, res) => {

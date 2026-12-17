@@ -76,7 +76,7 @@ function renderAuth() {
 
   if (state.user) {
     area.innerHTML = `
-      <span class="user-badge">👤 ${esc(state.user.fullName)} ${state.user.isAdmin ? '(ผู้จัดรถ/Admin)' : ''}</span>
+      <span class="user-badge">👤 ${esc(state.user.fullName)} ${state.user.isAdmin ? '(ผู้จัดรถ/Admin)' : (state.user.isDriver ? '(พขร.)' : '')}</span>
       <button class="btn btn-white btn-sm" onclick="logout()">ออกจากระบบ</button>
     `;
     tabMine.classList.remove('hidden');
@@ -127,6 +127,7 @@ async function loadMasterLists() {
   document.getElementById('fUnitId').innerHTML = `<option value="0">-- เลือกหน่วยงาน --</option>${unitOptions}`;
 
   document.getElementById('fEquipChecks').innerHTML = drivers
+    .filter((d) => Number(d.is_active ?? 1) === 1)
     .map((d) => `<label><input type="checkbox" name="equipCheck" value="${d.row_id}" /> ${esc(d.name)}</label>`)
     .join('');
 }
@@ -771,7 +772,11 @@ async function openAdminActionModal(id) {
   document.getElementById('aaMemo1').value = r.memo1 || '';
 
   document.getElementById('aaEquipChecks').innerHTML = state.drivers
-    .map((d) => `<label><input type="checkbox" name="aaEquip" value="${d.row_id}" ${r.equipIds.includes(String(d.row_id)) ? 'checked' : ''} /> ${esc(d.name)}</label>`)
+    .filter((d) => Number(d.is_active ?? 1) === 1 || r.equipIds.includes(String(d.row_id)))
+    .map((d) => {
+      const inactiveNote = Number(d.is_active ?? 1) === 0 ? ' (ปิดใช้งาน)' : '';
+      return `<label><input type="checkbox" name="aaEquip" value="${d.row_id}" ${r.equipIds.includes(String(d.row_id)) ? 'checked' : ''} /> ${esc(d.name)}${inactiveNote}</label>`;
+    })
     .join('');
 
   document.getElementById('adminActionModal').classList.remove('hidden');
@@ -848,19 +853,43 @@ function renderVehicles() {
 
 function renderDrivers() {
   document.getElementById('driversTbody').innerHTML = state.drivers
-    .map(
-      (d) => `
+    .map((d) => {
+      const isActive = Number(d.is_active ?? 1) === 1;
+      const nextVal = isActive ? 0 : 1;
+      return `
       <tr>
         <td>${d.row_id}</td>
         <td><strong>${esc(d.name)}</strong></td>
+        <td>${d.username ? `<code>${esc(d.username)}</code>` : '<span style="color:#94a3b8;">-</span>'}</td>
         <td>${esc(d.tel || '-')}</td>
-        <td>
+        <td style="white-space:nowrap;">
           <button class="btn btn-outline btn-sm" onclick="openMasterModal('driver', ${d.row_id})">แก้ไข</button>
           <button class="btn btn-danger btn-sm" onclick="deleteMaster('drivers', ${d.row_id}, renderDrivers)">ลบ</button>
         </td>
-      </tr>`
-    )
+        <td style="white-space:nowrap;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="badge ${isActive ? 'badge-6' : 'badge-0'}">${isActive ? '● ใช้งาน' : '○ ปิดการใช้งาน'}</span>
+            <button type="button" class="btn btn-sm ${isActive ? 'btn-outline' : 'btn-primary'}" onclick="toggleDriverStatus(${d.row_id}, ${nextVal})" title="${isActive ? 'คลิกเพื่อปิดการใช้งาน (เข้าสู่ระบบไม่ได้)' : 'คลิกเพื่อเปิดใช้งาน (เข้าสู่ระบบได้)'}">
+              ${isActive ? 'ปิดการใช้งาน' : 'เปิดใช้งาน'}
+            </button>
+          </div>
+        </td>
+      </tr>`;
+    })
     .join('');
+}
+
+async function toggleDriverStatus(id, nextActive) {
+  try {
+    await api(`/api/drivers/${id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: nextActive }),
+    });
+    await loadMasterLists();
+    renderDrivers();
+  } catch (err) {
+    alert(err.message);
+  }
 }
 
 function renderUnits() {
@@ -934,11 +963,20 @@ function openMasterModal(type, id = null) {
       <div class="form-actions"><button class="btn btn-primary full-btn" type="submit">บันทึก</button></div>
     `;
   } else if (type === 'driver') {
-    const item = id ? state.drivers.find((x) => x.row_id === id) : {};
+    const item = id ? state.drivers.find((x) => x.row_id === id) : { is_active: 1 };
+    const isActive = Number(item?.is_active ?? 1) === 1;
     title.textContent = id ? 'แก้ไขข้อมูล พขร.' : 'เพิ่มพนักงานขับรถ (พขร.)';
     form.innerHTML = `
       <div class="form-group"><label>ชื่อ-นามสกุล พขร. *</label><input name="name" required value="${esc(item.name || '')}" /></div>
       <div class="form-group"><label>เบอร์โทร</label><input name="tel" value="${esc(item.tel || '')}" /></div>
+      <div class="form-group"><label>Username (สำหรับเข้าสู่ระบบ พขร.)</label><input name="username" value="${esc(item.username || '')}" placeholder="เช่น driver01" autocomplete="off" /></div>
+      <div class="form-group"><label>Password ${id && item.has_password ? '(เว้นว่างหากไม่เปลี่ยน)' : ''}</label><input name="password" type="password" placeholder="${id && item.has_password ? '••••••••' : 'ตั้งรหัสผ่านสำหรับเข้าสู่ระบบ'}" autocomplete="new-password" /></div>
+      <div class="form-group"><label>สถานะการใช้งาน</label>
+        <select name="is_active">
+          <option value="1" ${isActive ? 'selected' : ''}>ใช้งาน (สามารถเข้าสู่ระบบได้)</option>
+          <option value="0" ${!isActive ? 'selected' : ''}>ปิดการใช้งาน (เข้าสู่ระบบไม่ได้)</option>
+        </select>
+      </div>
       <div class="form-actions"><button class="btn btn-primary full-btn" type="submit">บันทึก</button></div>
     `;
   } else if (type === 'unit') {
